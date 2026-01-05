@@ -5,6 +5,13 @@ This repository contains a **sanitized** (no personal network data) example conf
 - Sonos “master/slaves” logic (favorites-based source & playlist dropdowns)
 - Helper sensors/binary_sensors (modern `template:` syntax, HA 2026.6+ safe)
 
+## Credits / Acknowledgements
+
+Inspired by and originally based on:
+https://github.com/htvekov/openHASP-Sonos-media-player
+
+Many thanks to **htvekov** for the great foundation and for making it public.
+
 ## Folder structure
 - `homeassistant/` → YAML to place in your HA config folder
 - `openhasp/` → openHASP JSONL pages + example device config
