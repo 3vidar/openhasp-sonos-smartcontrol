@@ -1,0 +1,16 @@
+# Home Assistant
+homeassistant/secrets.yaml
+homeassistant/.storage/
+homeassistant/.cloud/
+homeassistant/home-assistant_v2.db*
+homeassistant/home-assistant.log*
+homeassistant/backup/
+homeassistant/*.db
+homeassistant/*.log
+
+# openHASP device config (contains WiFi/MQTT credentials)
+openhasp/config.json
+
+# macOS
+.DS_Store
+__MACOSX/

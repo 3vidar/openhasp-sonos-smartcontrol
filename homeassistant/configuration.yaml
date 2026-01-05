@@ -1,0 +1,286 @@
+# Loads default set of integrations. Do not remove.
+default_config:
+
+frontend:
+  themes: !include_dir_merge_named themes
+
+group: !include groups.yaml
+
+# Schritt 2: Helper für den UI-Balken-Zustand
+input_boolean:
+  hasp_ui_bars_shown:
+    name: HASP UI bars shown
+    icon: mdi:gesture-tap-hold
+  hasp_slider_active:
+    name: HASP slider active
+  tv_play_icon_state:
+    name: TV Play Icon (state)
+    icon: mdi:play-pause
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml
+
+# OpenHASP plate config
+# Search for t3e_02 and replace with your own plate name
+# Plate configuration/automation rely on media player on page 2 in openHASP
+
+openhasp:
+  smartcontrol:
+    objects:
+      # Page 0 objects - Top status bar and navigation buttons
+      # These object can all be deleted if not needed or altered to fit your needs
+      - obj: "p0b4"
+        properties:
+          "val": "{{states('openhasp.smartcontrol') | int(0) -1}}"
+      - obj: "p0b5"
+        properties:
+          "text": "{% if states('sensor.outdoor_temperature') != 'unknown' %} {{ '%.1f' | format (states('sensor.outdoor_temperature') | round(1)) }}{{'\\u00b0'}}C {% else %} -.-{{'\\u00b0'}}C{% endif %}"
+      - obj: "p0b7"
+        properties:
+          "text_color": "{% if -50 <= state_attr('openhasp.smartcontrol','rssi') | int(0) %}green{% elif -51 > state_attr('openhasp.smartcontrol','rssi') | int(0) >= -60 %}olive{% elif -61 > state_attr('openhasp.smartcontrol','rssi') | int(0) >= -70 %}orange{% elif -71 > state_attr('openhasp.smartcontrol','rssi') |int (0) >= -80 %}maroon{% else %}red{% endif %}"
+
+# Sonos support sensors - openHASP Sonos group multiple plates configuration
+template:
+  - sensor:
+      - name: "Sonos Master Friendly"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {{ state_attr(master,'friendly_name') if master else '---' }}
+
+      - name: "Sonos Slaves Friendly"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% if members|length > 1 %}
+            {% set names = [] %}
+            {% for e in members[1:] %}
+              {% set names = names + [state_attr(e,'friendly_name')] %}
+            {% endfor %}
+            {{ names | reject('equalto', none) | join(', ') }}
+          {% else %}{{ '' }}{% endif %}
+
+      - name: "Sonos Active Speakers"
+        state: >-
+          {% set slaves = states('sensor.sonos_slaves_friendly') %}
+          {{ states('sensor.sonos_master_friendly') }}{% if slaves %} {{ "•"|e }} {{ slaves }}{% endif %}
+
+      - name: "Media Title"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {% if not master %}---
+          {% else %}
+            {% set src = states('sensor.media_source') %}
+            {% set title = state_attr(master,'media_title') %}
+            {% set artist = state_attr(master,'media_artist') %}
+            {% if (src == 'no source' and title != None) or (title != None and states(master) == 'playing' and src[0:3] != 'DR ' and is_state('binary_sensor.sonos_media_flip_title_artist','off')) %}
+              {{ title }}
+            {% elif src[0:3] == 'DR ' and title != None and states(master) == 'playing' and (' / ' in title) %}
+              {{ title.split(' / ')[0] }}
+            {% elif is_state('binary_sensor.sonos_media_flip_title_artist','on') and artist != None %}
+              {{ artist }}
+            {% else %}---{% endif %}
+          {% endif %}
+
+      - name: "Media Artist"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {% if not master %}---
+          {% else %}
+            {% set src = states('sensor.media_source') %}
+            {% set title = state_attr(master,'media_title') %}
+            {% set artist = state_attr(master,'media_artist') %}
+            {% if (src == 'no source' and artist != None) or (artist != None and src[0:3] != 'DR ' and is_state('binary_sensor.sonos_media_flip_title_artist','off')) %}
+              {{ artist }}
+            {% elif src[0:3] == 'DR ' and title != None and states(master) == 'playing' and (' / ' in title) %}
+              {{ title.split(' / ')[1] }}
+            {% elif is_state('binary_sensor.sonos_media_flip_title_artist','on') and title != None %}
+              {{ title }}
+            {% else %}---{% endif %}
+          {% endif %}
+
+      - name: "Media Album Name"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {% set album = state_attr(master,'media_album_name') if master else none %}
+          {{ album if album else '--- No album name ---' }}
+
+      - name: "Media Source"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {% if not master %}no source
+          {% else %}
+            {% set ch = state_attr(master,'media_channel') %}
+            {% if ch %}
+              {% set fav = state_attr('sensor.sonos_favorites','items') or {} %}
+              {% set match = '' %}
+              {% for name in fav.values() %}
+                {% if name and (name == ch or name[0:-1] == ch) %}
+                  {% set match = name %}
+                {% endif %}
+              {% endfor %}
+              {{ match if match else ch }}
+            {% else %}no source{% endif %}
+          {% endif %}
+
+      - name: "Sonos Volume"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {{ (state_attr(master,'volume_level') | float(0) * 100) | int(0) if master else 0 }}
+
+      - name: "Sonos Active Group Speakers"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {{ state_attr(master,'group_members') if master else [] }}
+
+      - name: "Sonos Available Slave Speakers"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {% set out = [] %}
+          {% for s in states.media_player %}
+            {% if master and is_device_attr(s.entity_id,'manufacturer','Sonos')
+                  and states(s.entity_id) != 'unavailable'
+                  and s.entity_id != master %}
+              {% set out = out + [ s.entity_id ] %}
+            {% endif %}
+          {% endfor %}
+          {{ out | join(',') }}
+
+      - name: "Sonos Repeat"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {{ state_attr(master,'repeat') if master else 'off' }}
+
+      - name: "Sonos Source Index Start"
+        state: >-
+          {% set items = state_attr('sensor.sonos_favorites','items') or {} %}
+          {% set names = items.values() | list %}
+          {% set i = 0 %}
+          {% for n in names %}
+            {% if n is string and n|length > 0 and n[0] == '*' %}
+              {% set i = i + 1 %}
+            {% else %}
+              {% break %}
+            {% endif %}
+          {% endfor %}
+          {{ i }}
+
+      - name: "HASP Sonos Master State"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {{ states(master) if master else 'unknown' }}
+
+      - name: "HASP Sonos Master Image"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {{ state_attr(master,'entity_picture') if master else '' }}
+
+      - name: "HASP Sonos Media Duration"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {{ (state_attr(master,'media_duration') | int(0)) if master else 0 }}
+
+      - name: "HASP Sonos Media Position"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else none %}
+          {{ (state_attr(master,'media_position') | int(0)) if master else 0 }}
+
+      - name: "HASP Sonos Playlist Options"
+        state: >-
+          {% set fav = state_attr('sensor.sonos_favorites','items') or {} %}
+          {% set out = [] %}
+          {% for s in fav.values() %}
+            {% if s and s[0] == '*' %}{% set out = out + [ s[1:] ] %}{% endif %}
+          {% endfor %}
+          {{ out | join('\n') }}
+
+      - name: "HASP Sonos Source Options"
+        state: >-
+          {% set items = state_attr('sensor.sonos_favorites','items') or {} %}
+          {% set names = items.values() | list %}
+          {% set out = [] %}
+          {% for n in names if n and n[0] != '*' %}
+            {% set out = out + [ n[:-1] if n.endswith('|') else n ] %}
+          {% endfor %}
+          {{ '\n'.join(out) }}
+
+      - name: "HASP All Available Devices"
+        state: >-
+          {% set out = [] %}
+          {% for st in states.openhasp if states(st.entity_id) != 'unavailable' %}
+            {% set out = out + [st.entity_id] %}
+          {% endfor %}
+          {{ out | join(',') }}
+
+      - name: "HASP Sonos Devices"
+        state: >-
+          {% set ents = state_attr('group.hasp_sonos_devices','entity_id') or [] %}
+          {{ ents[0] if ents|length > 0 else '' }}
+          
+          
+      - name: "TV Volume"
+        state: "{{ (state_attr('media_player.sony_kd_65a85','volume_level') | float(0) * 100) | round(0) | int }}"
+      - name: "TV Current Source"
+        state: "{{ state_attr('media_player.sony_kd_65a85','source') or '' }}"
+      - name: "TV Source Options"
+        state: >-
+          {% set lst = state_attr('media_player.sony_kd_65a85','source_list') or [] %}
+          {{ lst | join('\n') if lst|length > 0 else 'No sources found' }}
+      - name: "TV State"
+        state: "{{ states('media_player.sony_kd_65a85') }}"
+      - name: "TV Friendly Name"
+        state: "{{ state_attr('media_player.sony_kd_65a85','friendly_name') or 'Fernseher' }}"
+      
+  - binary_sensor:
+      - name: "Sonos Media Flip Title Artist"
+        state: >-
+          {% set src = states('sensor.media_source') %}
+          {{ src|length > 0 and src[-1] == '|' }}
+      - name: "Sonos Volume Muted"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else None %}
+          {% if master %}
+            {{ state_attr(master, 'is_volume_muted') }}
+          {% else %}
+            false
+          {% endif %}
+      - name: "Sonos Shuffle"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else None %}
+          {% if master %}
+            {{ state_attr(master, 'shuffle') }}
+          {% else %}
+            false
+          {% endif %}
+      - name: "Sonos Tunein Is Source"
+        state: >-
+          {% set members = state_attr('group.sonos_all','entity_id') or [] %}
+          {% set master = members[0] if members|length > 0 else None %}
+          {% if master and (state_attr(master, 'media_content_id') is string) %}
+            {{ state_attr(master, 'media_content_id') is search('tunein', ignorecase=True) }}
+          {% else %}
+            false
+          {% endif %}
+          
+      - name: "TV Muted"
+        state: "{{ state_attr('media_player.sony_kd_65a85','is_volume_muted') | default(false) }}"
+
+mqtt:
+  sensor:
+    # Used in one condition template to return Sonos volume back to the plates
+    name: "hasp_volume"
+    state_topic: "hasp/+/state/p2b20"
+    value_template: "{{ value_json.val }}"

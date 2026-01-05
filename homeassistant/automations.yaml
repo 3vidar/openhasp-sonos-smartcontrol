@@ -1,0 +1,1204 @@
+###############################################
+# openHASP + Sonos – minimal: nur Sources
+###############################################
+
+# Beim Start UI aufräumen / Tabs verstecken
+- id: openhasp_hide_everything_on_start
+  alias: openHASP hide everything on start
+  mode: single
+  trigger:
+    - platform: homeassistant
+      event: start
+  action:
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/jsonl
+        payload: >
+          {"page":2,"id":99,"close":1}{"page":2,"id":98,"close":1}
+          {"page":2,"id":95,"to_back":1,"hidden":1}
+          {"page":2,"id":23,"hidden":1}{"page":2,"id":26,"hidden":1}
+          {"page":2,"id":22,"hidden":0}{"page":2,"id":15,"hidden":0}
+
+# HA STARTUP – Initialwerte an die Plates (Volume + Mastername)
+- id: openhasp_sonos_ha_startup_update_objects
+  alias: openHASP Sonos HA startup update objects
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: group.hasp_sonos_devices
+      attribute: entity_id
+      for: {seconds: 10}
+    - platform: homeassistant
+      event: start
+  action:
+    - variables:
+        _vol: "{{ states('sensor.sonos_volume') | int(0) }}"
+        volume: "{{ ((_vol * 2) / (1 + (_vol / 100))) | int(0) }}"
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/p2b20.val
+        payload: "{{ volume }}"
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/p2b20.value_str
+        payload: "{{ volume }}"
+    - variables:
+        _members: "{{ state_attr('group.sonos_all','entity_id') or [] }}"
+        _master: "{{ _members[0] if _members|length > 0 else 'media_player.your_sonos_master' }}"
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/jsonl
+        payload: >
+          {"page":2,"id":89,"text":"{{ state_attr(_master,'friendly_name') or 'Sonos' }}"}
+
+# openHASP-Geräte-Gruppe pflegen (nur valide Entities)
+- id: openhasp_sonos_change_available_openhasp_devices_group
+  alias: openHASP Sonos change available openHASP devices group
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: sensor.hasp_all_available_devices
+    - platform: homeassistant
+      event: start
+  action:
+    - variables:
+        ents_raw: "{{ states('sensor.hasp_all_available_devices') or '' }}"
+        ents: "{{ ents_raw | regex_replace(find='\\s+', replace='') }}"
+        valid: "{{ ents|length > 0 and ents not in ['unknown','unavailable','None'] }}"
+    - choose:
+        - conditions: "{{ valid }}"
+          sequence:
+            - service: group.set
+              data:
+                object_id: hasp_sonos_devices
+                entities: "{{ ents }}"
+
+# group.sonos_all aktualisieren (failsafe)
+- id: openhasp_sonos_change_sonos_active_group_speakers
+  alias: openHASP Sonos change active group speakers
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: sensor.sonos_active_group_speakers
+    - platform: homeassistant
+      event: start
+  action:
+    - variables:
+        _members: "{{ state_attr('group.sonos_all','entity_id') or [] }}"
+        _master: "{{ _members[0] if _members|length > 0 else 'media_player.your_sonos_master' }}"
+        _gm: "{{ state_attr(_master,'group_members') or [] }}"
+    - service: group.set
+      data:
+        object_id: sonos_all
+        entities: "{{ (_gm | join(',')) if _gm|length > 0 else _master }}"
+
+# group.sonos_all_speakers (Master + valide Slaves)
+- id: openhasp_sonos_change_available_slave_speakers_group
+  alias: openHASP Sonos change available slave speakers group
+  trigger:
+    - platform: state
+      entity_id: sensor.sonos_available_slave_speakers
+    - platform: homeassistant
+      event: start
+  action:
+    - variables:
+        _members: "{{ state_attr('group.sonos_all','entity_id') or [] }}"
+        _master: "{{ _members[0] if _members|length > 0 else 'media_player.your_sonos_master' }}"
+        _slaves_raw: "{{ states('sensor.sonos_available_slave_speakers') }}"
+        _slaves: >-
+          {% set s=_slaves_raw %}
+          {% if s and s not in ['unknown','unavailable','None'] %}{{ s }}{% else %}{% endif %}
+        _entities: "{{ _master ~ (',' ~ _slaves if _slaves else '') }}"
+    - choose:
+        - conditions: "{{ _entities|length > 0 }}"
+          sequence:
+            - service: group.set
+              data:
+                object_id: sonos_all_speakers
+                entities: "{{ _entities }}"
+
+#####################################################
+# --- N U R   S O U R C E S (Favoriten) -------------
+#####################################################
+
+# Quellenliste -> JE PLATE (bei Start/Änderung)
+- id: openhasp_sonos_push_source_list_updates_to_plates
+  alias: openHASP Sonos push source list updates to plates
+  mode: single
+  trigger:
+    - platform: homeassistant
+      event: start
+    - platform: state
+      entity_id: sensor.sonos_favorites
+    - platform: state
+      entity_id: group.hasp_sonos_devices
+      attribute: entity_id
+      for: {seconds: 3}
+  action:
+    - delay: 00:00:01
+    - repeat:
+        for_each: "{{ (state_attr('group.hasp_sonos_devices','entity_id') or []) | list }}"
+        sequence:
+          - variables:
+              favmap: "{{ state_attr('sensor.sonos_favorites','items') | default({}, true) }}"
+              opts: >-
+                {% set ns = namespace(o=[]) %}
+                {% for k, v in favmap|dictsort %}
+                  {% set v1 = v|string %}
+                  {% if v1 %}
+                    {% set name = (v1[:-1] if v1.endswith('|') else v1) | trim %}
+                    {% if name and name[0] != '*' %}
+                      {% set ns.o = ns.o + [ name ] %}
+                    {% endif %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.o | join('\n') if ns.o|length > 0 else 'No favorites found' }}
+              count: >-
+                {% set n = opts.split('\n') if opts != 'No favorites found' else [] %}
+                {{ n|length }}
+              first: >-
+                {% set n = opts.split('\n') if opts != 'No favorites found' else [] %}
+                {{ n[0] if n|length>0 else '-' }}
+          - service: mqtt.publish
+            data:
+              topic: "debug/hasp/options"
+              payload: "push node={{ state_attr(repeat.item,'node') }}, count={{ count }}, first={{ first }}"
+          - service: mqtt.publish
+            data:
+              topic: "hasp/{{ state_attr(repeat.item,'node') }}/command/p2b99.options"
+              payload: "{{ opts }}"
+          - service: mqtt.publish
+            data:
+              topic: "hasp/{{ state_attr(repeat.item,'node') }}/command/jsonl"
+              payload: >
+                {"page":2,"id":99,"options":{{ opts | tojson }}}
+
+# Touch -> Optionen frisch an DIESEN Plate, Dropdown öffnen, Auto-Close
+- id: openhasp_open_sources_on_touch_autoclose
+  alias: openHASP open Sources on touch (auto-close)
+  mode: restart
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b40
+      payload: '{"event":"release"}'
+    - platform: mqtt
+      topic: hasp/+/state/p2b39
+      payload: '{"event":"release"}'
+  condition:
+    - condition: state
+      entity_id: input_boolean.hasp_slider_active
+      state: 'off'
+    - condition: template
+      value_template: >-
+        {% set lv = states.sensor.hasp_volume.last_changed if states.sensor.hasp_volume is defined else none %}
+        {{ lv is none or (now().timestamp() - as_timestamp(lv)) > 0.6 }}
+  action:
+    - variables:
+        favmap: "{{ state_attr('sensor.sonos_favorites','items') | default({}, true) }}"
+        opts: >-
+          {% set ns = namespace(o=[]) %}
+          {% for k, v in favmap|dictsort %}
+            {% set v1 = v|string %}
+            {% if v1 %}
+              {% set name = (v1[:-1] if v1.endswith('|') else v1) | trim %}
+              {% if name and name[0] != '*' %}
+                {% set ns.o = ns.o + [ name ] %}
+              {% endif %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.o | join('\n') if ns.o|length > 0 else 'No favorites found' }}
+        count: >-
+          {% set n = opts.split('\n') if opts != 'No favorites found' else [] %}
+          {{ n|length }}
+        first: >-
+          {% set n = opts.split('\n') if opts != 'No favorites found' else [] %}
+          {{ n[0] if n|length>0 else '-' }}
+    - service: mqtt.publish
+      data:
+        topic: "debug/hasp/options"
+        payload: "touch node={{ trigger.topic.split('/')[1] }}, count={{ count }}, first={{ first }}"
+    - service: mqtt.publish
+      data:
+        topic: "hasp/{{ trigger.topic.split('/')[1] }}/command/p2b99.options"
+        payload: "{{ opts }}"
+    - service: mqtt.publish
+      data:
+        topic: "hasp/{{ trigger.topic.split('/')[1] }}/command/jsonl"
+        payload: >
+          {"page":2,"id":99,"options":{{ opts | tojson }}}
+    - variables:
+        source_start: "{{ states('sensor.sonos_source_index_start') | int(0) }}"
+        current: "{{ states('sensor.media_source') | trim }}"
+        idx_calc: >-
+          {% set idx = namespace(i=source_start, found=false, pos=0) %}
+          {% set n = opts.split('\n') if opts != 'No favorites found' else [] %}
+          {% for name in n %}
+            {% if not idx.found and name == current %}
+              {% set idx.i = idx.pos %}
+              {% set idx.found = true %}
+            {% endif %}
+            {% set idx.pos = idx.pos + 1 %}
+          {% endfor %}
+          {{ idx.i }}
+    - service: mqtt.publish
+      data:
+        topic: "hasp/{{ trigger.topic.split('/')[1] }}/command/p2b99.val"
+        payload: "{{ idx_calc }}"
+    - service: mqtt.publish
+      data:
+        topic: "hasp/{{ trigger.topic.split('/')[1] }}/command/jsonl"
+        payload: "{\"page\":2,\"id\":95,\"to_front\":1,\"hidden\":0,\"val\":0}"
+    - service: mqtt.publish
+      data:
+        topic: "hasp/{{ trigger.topic.split('/')[1] }}/command/jsonl"
+        payload: "{\"page\":2,\"id\":26,\"hidden\":1}{\"page\":2,\"id\":23,\"hidden\":1}"
+
+    - service: mqtt.publish
+      data:
+        topic: "hasp/{{ trigger.topic.split('/')[1] }}/command/jsonl"
+        payload: "{\"page\":2,\"id\":22,\"hidden\":1}{\"page\":2,\"id\":15,\"hidden\":1}{\"page\":2,\"id\":23,\"hidden\":0}{\"page\":2,\"id\":26,\"hidden\":0}"
+    - delay: {milliseconds: 150}
+    - service: mqtt.publish
+      data:
+        topic: "hasp/{{ trigger.topic.split('/')[1] }}/command"
+        payload: "{\"page\":2,\"id\":99,\"open\":1}"
+    - delay: {seconds: 5}
+    - service: mqtt.publish
+      data:
+        topic: "hasp/{{ trigger.topic.split('/')[1] }}/command"
+        payload: >
+          {"page":2,"id":99,"close":1}
+          {"page":2,"id":95,"to_back":1,"hidden":1}
+          {"page":2,"id":23,"hidden":1}{"page":2,"id":26,"hidden":1}
+          {"page":2,"id":22,"hidden":0}{"page":2,"id":15,"hidden":0}
+
+# Auswahl im Sources-Dropdown -> Favorit spielen (oder Name), dann schließen
+- id: openhasp_sonos_select_source_from_dropdown_list
+  alias: openHASP Sonos select source from dropdown list
+  mode: queued
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b99
+  condition:
+    - condition: template
+      value_template: >
+        {{ trigger.payload_json is mapping
+           and (trigger.payload_json.options is not defined)
+           and (trigger.payload_json.event is defined)
+           and (trigger.payload_json.event in ['changed','up','release']) }}
+  action:
+    - variables:
+        plate: "{{ trigger.topic.split('/')[1] }}"
+        favmap: "{{ state_attr('sensor.sonos_favorites','items') | default({}, true) }}"
+        source_start: "{{ states('sensor.sonos_source_index_start') | int(0) }}"
+        idx_abs: "{{ source_start + (trigger.payload_json.val | int(0)) if trigger.payload_json.val is defined else source_start }}"
+        txt: "{{ (trigger.payload_json.text | string) | trim if trigger.payload_json.text is defined else '' }}"
+        wanted_name: >-
+          {% if txt %}{{ txt }}
+          {% else %}
+            {% set pos = namespace(p=0) %}
+            {% set chosen = '' %}
+            {% for k, v in favmap|dictsort %}
+              {% set v1 = v|string %}
+              {% if v1 %}
+                {% set name = (v1[:-1] if v1.endswith('|') else v1) | trim %}
+                {% if name and name[0] != '*' %}
+                  {% if pos.p == idx_abs %}{% set chosen = name %}{% endif %}
+                  {% set pos.p = pos.p + 1 %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+            {{ chosen }}
+          {% endif %}
+        favorite_id: >-
+          {% set fid = '' %}
+          {% for k, v in favmap|dictsort %}
+            {% set v1 = v|string %}
+            {% if v1 %}
+              {% set name = (v1[:-1] if v1.endswith('|') else v1) | trim %}
+              {% if name and name == wanted_name %}
+                {% set fid = k %}
+              {% endif %}
+            {% endif %}
+          {% endfor %}
+          {{ fid }}
+        _members: "{{ state_attr('group.sonos_all','entity_id') or [] }}"
+        master: "{{ _members[0] if _members|length > 0 else 'media_player.your_sonos_master' }}"
+    - service: mqtt.publish
+      data:
+        topic: "debug/hasp/select"
+        payload: "ev={{ trigger.payload_json.event }}, val={{ trigger.payload_json.val | default('') }}, name={{ wanted_name }}, fid={{ favorite_id }}, master={{ master }}"
+    - choose:
+        - conditions: "{{ favorite_id != '' and master != '' }}"
+          sequence:
+            - service: media_player.play_media
+              target: {entity_id: "{{ master }}"}
+              data:
+                media_content_type: favorite_item_id
+                media_content_id: "{{ favorite_id }}"
+      default:
+        - choose:
+            - conditions: "{{ wanted_name != '' and master != '' }}"
+              sequence:
+                - service: media_player.select_source
+                  data:
+                    entity_id: "{{ master }}"
+                    source: "{{ wanted_name }}"
+          default: []
+    - delay: {milliseconds: 200}
+    - service: mqtt.publish
+      data:
+        topic: "hasp/{{ plate }}/command"
+        payload: >
+          {"page":2,"id":99,"close":1}
+          {"page":2,"id":95,"to_back":1,"hidden":1}
+          {"page":2,"id":23,"hidden":1}{"page":2,"id":26,"hidden":1}
+          {"page":2,"id":22,"hidden":0}{"page":2,"id":15,"hidden":0}
+
+# Wenn Source wechselt, Dropdown-Index nachziehen (Broadcast ok)
+- id: openhasp_sonos_push_source_change_to_dropdown_object
+  alias: openHASP Sonos push source change to dropdown object
+  mode: single
+  trigger:
+    - platform: state
+      entity_id: sensor.media_source
+  condition:
+    - condition: template
+      value_template: "{{ states('sensor.media_source') != 'no source' }}"
+  action:
+    - variables:
+        source_start: "{{ states('sensor.sonos_source_index_start') | int(0) }}"
+        current: "{{ states('sensor.media_source') | trim }}"
+        idx_rel: >-
+          {% set idx = namespace(i=source_start, found=false, pos=0) %}
+          {% set favmap = state_attr('sensor.sonos_favorites','items') | default({}, true) %}
+          {% for k, v in favmap|dictsort %}
+            {% set v1 = v|string %}
+            {% if v1 %}
+              {% set name = (v1[:-1] if v1.endswith('|') else v1) | trim %}
+              {% if name and name[0] != '*' %}
+                {% if not idx.found and name == current %}
+                  {% set idx.i = idx.pos %}
+                  {% set idx.found = true %}
+                {% endif %}
+                {% set idx.pos = idx.pos + 1 %}
+              {% endif %}
+            {% endif %}
+          {% endfor %}
+          {{ idx.i }}
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/p2b99.val
+        payload: "{{ idx_rel }}"
+
+#####################################################
+# --- Player-Bedienung (Play/Pause/Stop/Next/Prev) --
+#####################################################
+
+# Play/Pause Toggle
+- id: openhasp_sonos_play_toggle
+  alias: openHASP Sonos play toggle
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b17
+  condition:
+    - condition: template
+      value_template: "{{ trigger.payload_json.event == 'down' }}"
+  action:
+    - service: media_player.media_play_pause
+      target:
+        entity_id: group.sonos_all
+
+# Stop per Long-Press auf p2b17
+- id: openhasp_sonos_stop_longpress
+  alias: openHASP Sonos stop (long press on play)
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b17
+  condition:
+    - condition: template
+      value_template: >
+        {{ trigger.payload_json is mapping and trigger.payload_json.event == 'hold' }}
+  action:
+    - variables:
+        _members: "{{ state_attr('group.sonos_all','entity_id') or [] }}"
+        master: "{{ _members[0] if _members|length > 0 else 'media_player.your_sonos_master' }}"
+    - service: media_player.media_stop
+      target:
+        entity_id: "{{ master }}"
+
+# Vor/Zurück
+- id: openhasp_sonos_next_previous_track
+  alias: openHASP Sonos next/previous track
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b18   # next
+      payload: '{"event":"down"}'
+    - platform: mqtt
+      topic: hasp/+/state/p2b16   # prev
+      payload: '{"event":"down"}'
+  action:
+    - service: >
+        {% if trigger.topic.split('/')[-1] == 'p2b18' %}
+          media_player.media_next_track
+        {% else %}
+          media_player.media_previous_track
+        {% endif %}
+      target:
+        entity_id: group.sonos_all
+
+# Play/Pause/Stop-Icon (Font sicherstellen + Icon nach Status)
+- id: openhasp_sonos_set_player_icon
+  alias: openHASP Sonos set player icon
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: sensor.hasp_sonos_master_state
+    - platform: homeassistant
+      event: start
+    - platform: state
+      entity_id: group.hasp_sonos_devices
+      attribute: entity_id
+      for: {seconds: 2}
+  action:
+    - repeat:
+        for_each: "{{ (state_attr('group.hasp_sonos_devices','entity_id') or []) | list }}"
+        sequence:
+          - variables:
+              s: "{{ states('sensor.hasp_sonos_master_state')|lower }}"
+              icon: >-
+                {% if s == 'playing' %}\uE3E4
+                {% elif s in ['paused','idle','off'] %}\uE40A
+                {% else %}\uE4DB
+                {% endif %}
+          - service: mqtt.publish
+            data:
+              topic: "hasp/{{ state_attr(repeat.item,'node') }}/command/jsonl"
+              payload: >
+                {"page":2,"id":17,"text_font":"material"}
+                {"page":2,"id":17,"text":"{{ icon }}"}
+
+#####################################################
+# --- NEU: Title & Artist pushen --------------------
+#####################################################
+
+- id: openhasp_push_title_artist
+  alias: openHASP push Title/Artist
+  mode: restart
+  trigger:
+    - platform: homeassistant
+      event: start
+    - platform: state
+      entity_id:
+        - sensor.media_title
+        - sensor.media_artist
+    - platform: state
+      entity_id: group.hasp_sonos_devices
+      attribute: entity_id
+      for: {seconds: 2}
+  action:
+    - variables:
+        title: "{{ (states('sensor.media_title')  | trim) | default('', true) }}"
+        artist: "{{ (states('sensor.media_artist') | trim) | default('', true) }}"
+    - repeat:
+        for_each: "{{ (state_attr('group.hasp_sonos_devices','entity_id') or []) | list }}"
+        sequence:
+          - service: mqtt.publish
+            data:
+              topic: "hasp/{{ state_attr(repeat.item,'node') }}/command/jsonl"
+              payload: >
+                {"page":2,"id":14,"text":{{ title | tojson }}}
+                {"page":2,"id":15,"text":{{ artist | tojson }}}
+
+#####################################################
+# --- Toggles: Volume/Mute/Shuffle/Repeat ----------
+#####################################################
+
+# Lautstärke vom Plate empfangen (Slider p2b20 -> Sonos)
+- id: openhasp_sonos_volume_receive_from_plates
+  alias: openHASP Sonos volume - receive from plates
+  mode: restart
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b20
+  action:
+    - variables:
+        v: "{{ (trigger.payload_json.val | float(1) / 100) }}"
+        level: "{{ (v / (2 - v)) }}"
+    - service: media_player.volume_set
+      target:
+        entity_id: group.sonos_all
+      data:
+        volume_level: "{{ level }}"
+
+# Lautstärke an Plates pushen (entkoppelt; Schleifen vermeiden)
+- id: openhasp_sonos_volume_push_to_plates
+  alias: openHASP Sonos volume - push to plates
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: sensor.sonos_volume
+  condition:
+    - condition: template
+      value_template: >-
+        {% set lv = states.sensor.hasp_volume.last_changed if states.sensor.hasp_volume is defined else none %}
+        {{ lv is none or (now().timestamp() - as_timestamp(lv)) > 1 }}
+  action:
+    - repeat:
+        for_each: "{{ (state_attr('group.hasp_sonos_devices','entity_id') or []) | list }}"
+        sequence:
+          - variables:
+              w: "{{ state_attr(repeat.item,'tftWidth') | int(320) }}"
+          - service: mqtt.publish
+            data:
+              topic: "hasp/{{ state_attr(repeat.item,'node') }}/command/p2b20.value_ofs_x"
+              payload: >
+                {% set val = trigger.to_state.state | int(0) %}
+                {% if val > 60 and (w == 480 or w == 800) %}-170
+                {% elif val > 60 and w == 320 %}-98
+                {% elif val <= 60 and (w == 480 or w == 800) %}170
+                {% else %}98{% endif %}
+    - variables:
+        vol: "{{ ((trigger.to_state.state | int(0) * 2) / (1 + (trigger.to_state.state | int(0) / 100))) | int(0) }}"
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/jsonl
+        payload: >
+          {"page":2,"id":20,"val":{{ vol }}}
+          {"page":2,"id":20,"value_str":{{ vol }}}
+
+# MUTE vom Plate (p2b24) -> Sonos
+- id: openhasp_sonos_mute_receive
+  alias: openHASP Sonos mute - receive from plate
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b24
+  condition:
+    - condition: template
+      value_template: "{{ trigger.payload_json is mapping and trigger.payload_json.val is defined }}"
+  action:
+    - service: media_player.volume_mute
+      target:
+        entity_id: group.sonos_all
+      data:
+        is_volume_muted: "{{ trigger.payload_json.val | int(0) == 1 }}"
+
+# SHUFFLE vom Plate (p2b25) -> Sonos
+- id: openhasp_sonos_shuffle_receive
+  alias: openHASP Sonos shuffle - receive from plate
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b25
+  condition:
+    - condition: template
+      value_template: "{{ trigger.payload_json is mapping and trigger.payload_json.val is defined }}"
+  action:
+    - service: media_player.shuffle_set
+      target:
+        entity_id: group.sonos_all
+      data:
+        shuffle: "{{ trigger.payload_json.val | int(0) == 1 }}"
+
+        
+# 1) REPEAT-Status -> Plate (Icon auf p2b27 setzen)
+- id: openhasp_push_sonos_repeat_icon
+  alias: openHASP push Sonos repeat icon (off/once/all)
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: sensor.sonos_repeat          # Werte: off | all | one
+    - platform: homeassistant
+      event: start
+    - platform: state
+      entity_id: group.hasp_sonos_devices
+      attribute: entity_id
+      for: {seconds: 2}
+  action:
+    - variables:
+        mode: "{{ states('sensor.sonos_repeat') | lower }}"
+        icon: >-
+          {% if mode == 'one' %}\uE458       {# repeat-once #}
+          {% elif mode == 'all' %}\uE456     {# repeat-all  #}
+          {% else %}\uE457                   {# repeat-off  #}
+          {% endif %}
+    - repeat:
+        for_each: "{{ (state_attr('group.hasp_sonos_devices','entity_id') or []) | list }}"
+        sequence:
+          - service: mqtt.publish
+            data:
+              topic: "hasp/{{ state_attr(repeat.item,'node') }}/command/jsonl"
+              payload: |
+                {"page":2,"id":27,"text_font":48}
+                {"page":2,"id":27,"text":"{{ icon }}"}
+
+# 2) Button p2b27 drücken -> Repeat-Modus zyklisch schalten
+# Reihenfolge hier: off -> all -> one -> off
+- id: openhasp_sonos_repeat_cycle_receive
+  alias: openHASP Sonos repeat - cycle on press (off → all → one → off)
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b27
+      payload: '{"event":"down"}'
+  action:
+    - variables:
+        cur: "{{ states('sensor.sonos_repeat') | lower }}"
+        nxt: >-
+           {% if cur == 'off' %}one
+           {% elif cur == 'one' %}all
+           {% else %}off
+           {% endif %}
+    - service: media_player.repeat_set
+      target:
+        entity_id: group.sonos_all
+      data:
+        repeat: "{{ nxt }}"
+
+
+
+# MUTE-Status -> Plate (p2b24.val)
+- id: openhasp_push_sonos_volume_muted
+  alias: openHASP push Sonos volume muted
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: binary_sensor.sonos_volume_muted
+    - platform: homeassistant
+      event: start
+    - platform: state
+      entity_id: group.hasp_sonos_devices
+      attribute: entity_id
+      for: {seconds: 2}
+  action:
+    - variables:
+        v: "{{ 1 if is_state('binary_sensor.sonos_volume_muted','on') else 0 }}"
+    - repeat:
+        for_each: "{{ (state_attr('group.hasp_sonos_devices','entity_id') or []) | list }}"
+        sequence:
+          - service: mqtt.publish
+            data:
+              topic: "hasp/{{ state_attr(repeat.item,'node') }}/command/p2b24.val"
+              payload: "{{ v }}"
+
+
+# SHUFFLE-Status -> Plate (p2b25.val + Icon)
+- id: openhasp_push_sonos_shuffle
+  alias: openHASP push Sonos shuffle
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: binary_sensor.sonos_shuffle
+    - platform: homeassistant
+      event: start
+    - platform: state
+      entity_id: group.hasp_sonos_devices
+      attribute: entity_id
+      for: {seconds: 2}
+  action:
+    - variables:
+        v: "{{ 1 if is_state('binary_sensor.sonos_shuffle','on') else 0 }}"
+        icon: >-
+          {% if v == 1 %}\uE49D   {# shuffle (aktiv) #}
+          {% else %}\uE49E        {# shuffle-disabled (aus) #}
+          {% endif %}
+    - repeat:
+        for_each: "{{ (state_attr('group.hasp_sonos_devices','entity_id') or []) | list }}"
+        sequence:
+          # 1) Toggle-Value pushen
+          - service: mqtt.publish
+            data:
+              topic: "hasp/{{ state_attr(repeat.item,'node') }}/command/p2b25.val"
+              payload: "{{ v }}"
+          # 2) Icon passend setzen (Font zuerst!)
+          - service: mqtt.publish
+            data:
+              topic: "hasp/{{ state_attr(repeat.item,'node') }}/command/jsonl"
+              payload: >
+                {"page":2,"id":25,"text_font":"material"}
+                {"page":2,"id":25,"text":"{{ icon }}"}
+                
+- id: openhasp_ui_bars_apply
+  alias: openHASP UI bars - apply state + full reflow
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: input_boolean.hasp_ui_bars_shown
+    - platform: homeassistant
+      event: start
+    - platform: state
+      entity_id: group.hasp_sonos_devices
+      attribute: entity_id
+      for: {seconds: 2}
+  action:
+    - variables:
+        show: "{{ is_state('input_boolean.hasp_ui_bars_shown','on') }}"
+        hid: "{{ 0 if show else 1 }}"
+
+        y_panel:  "{{  44 if show else 350 }}"
+        y_title:  "{{ y_panel | int }}"
+        y_prog:   "{{ (y_panel | int) + 29 }}"
+        y_artist: "{{ (y_panel | int) + 30 }}"
+        y_note:   "{{ y_title }}"
+        y_person: "{{ y_artist }}"
+        y_slider: "{{ 350 if show else 420 }}"
+    - repeat:
+        for_each: "{{ (state_attr('group.hasp_sonos_devices','entity_id') or []) | list }}"
+        sequence:
+          - service: mqtt.publish
+            data:
+              topic: "hasp/{{ state_attr(repeat.item,'node') }}/command/jsonl"
+              payload: |
+                {"page":0,"id":1,"hidden":{{ hid }}}
+                {"page":0,"id":2,"hidden":{{ hid }}}
+                {"page":0,"id":3,"hidden":{{ hid }}}
+                {"page":0,"id":4,"hidden":{{ hid }}}
+                {"page":0,"id":5,"hidden":{{ hid }}}
+                {"page":0,"id":6,"hidden":{{ hid }}}
+                {"page":0,"id":7,"hidden":{{ hid }}}
+                {"page":0,"id":8,"hidden":{{ hid }}}
+                {"page":2,"id":13,"y":{{ y_panel }}}
+                {"page":2,"id":14,"y":{{ y_title }}}
+                {"page":2,"id":41,"y":{{ y_prog }}}
+                {"page":2,"id":15,"y":{{ y_artist }}}
+                {"page":2,"id":21,"y":{{ y_note }}}
+                {"page":2,"id":22,"y":{{ y_person }}}
+                {"page":2,"id":23,"y":{{ y_person }}}
+                {"page":2,"id":20,"y":{{ y_slider }}}
+                {"page":3,"id":20,"y":{{ y_slider }}}   # << TV-Slider wie Sonos
+                {"page":4,"id":20,"y":{{ 50 if show else 70 }}}
+                {"page":4,"id":30,"y":{{ 110 if show else 130 }}}
+                {"page":4,"id":50,"y":{{ 130 if show else 150 }}}
+                {"page":4,"id":51,"y":{{ 210 if show else 230 }}}
+                {"page":4,"id":52,"y":{{ 290 if show else 310 }}}
+                {"page":4,"id":40,"y":{{ 340 if show else 360 }}}
+                {"page":4,"id":41,"y":{{ 395 if show else 415 }}}
+                {"page":4,"id":55,"y":{{ 340 if show else 360 }}}
+                {"page":4,"id":57,"y":{{ 395 if show else 415 }}}
+                {"page":4,"id":60,"y":{{ 448 if show else 452 }}}
+
+- id: openhasp_ui_bars_toggle_by_hotspot
+  alias: openHASP UI bars - toggle by hotspot (p0b120, only LONG)
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p0b120
+  #Nur auslösen, wenn das Event wirklich "long" ist (down/up/short werden ignoriert)
+  condition:
+    - condition: template
+      value_template: "{{ trigger.payload_json is defined and trigger.payload_json.event == 'long' }}"
+  action:
+    - service: input_boolean.toggle
+      target:
+        entity_id: input_boolean.hasp_ui_bars_shown
+
+
+
+
+
+#####################################################
+# --- Cover-Bild ------------------------------------
+#####################################################
+
+- id: openhasp_push_image_to_plate
+  alias: openHASP push image to plate
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: sensor.hasp_sonos_master_image
+      for: {milliseconds: 250}
+    - platform: homeassistant
+      event: start
+    - platform: state
+      entity_id: group.hasp_sonos_devices
+      attribute: entity_id
+      for: {seconds: 10}
+  condition:
+    - condition: template
+      value_template: >-
+        {% set _members = state_attr('group.sonos_all','entity_id') or [] %}
+        {% set master = _members[0] if _members|length > 0 else 'media_player.your_sonos_master' %}
+        {{ state_attr(master,'entity_picture') != None }}
+  action:
+    - repeat:
+        for_each: "{{ (state_attr('group.hasp_sonos_devices','entity_id') or []) | list }}"
+        sequence:
+          - variables:
+              w: "{{ state_attr(repeat.item, 'tftWidth') | int(320) }}"
+              pwh: "{{ 355 if w == 800 else w }}"
+          - service: openhasp.push_image
+            target: {entity_id: "{{ repeat.item }}"}
+            data:
+              obj: p2b40
+              image: >-
+                {% set _members = state_attr('group.sonos_all','entity_id') or [] %}
+                {% set master = _members[0] if _members|length > 0 else 'media_player.your_sonos_master' %}
+                http://{{ states('sensor.local_ip') }}:8123{{ state_attr(master,'entity_picture') }}
+              fitscreen: 1
+              width: "{{ pwh | int }}"
+              height: "{{ pwh | int }}"
+              
+- id: hasp_slider_active_on
+  alias: HASP slider active ON
+  mode: restart
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b20
+  condition:
+    - condition: template
+      value_template: >
+        {{ trigger.payload_json is defined and (trigger.payload_json.event | lower) in ['down','hold','long','changed'] }}
+  action:
+    - service: input_boolean.turn_on
+      target: { entity_id: input_boolean.hasp_slider_active }
+
+- id: hasp_slider_active_off
+  alias: HASP slider active OFF (debounce)
+  mode: restart
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b20
+  condition:
+    - condition: template
+      value_template: >
+        {{ trigger.payload_json is defined and (trigger.payload_json.event | lower) in ['up','release'] }}
+  action:
+    - delay: "00:00:00.30"
+    - service: input_boolean.turn_off
+      target: { entity_id: input_boolean.hasp_slider_active }
+      
+- id: slider20_active_feedback
+  alias: HASP slider 20 active feedback
+  mode: restart
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p2b20
+  action:
+    - variables:
+        node: "{{ trigger.topic.split('/')[1] }}"
+        ev: "{{ (trigger.payload_json.event if trigger.payload_json is defined else '')|lower }}"
+    - choose:
+        - conditions: "{{ ev in ['down','hold','long','changed'] }}"
+          sequence:
+            - service: mqtt.publish
+              data:
+                topic: "hasp/{{ node }}/command/jsonl"
+                payload: |
+                  {"page":2,"id":20,"bg_color1":"#2A82FF"}
+                  {"page":2,"id":20,"knob_opa":200}
+        - conditions: "{{ ev in ['up','release'] }}"
+          sequence:
+            - service: mqtt.publish
+              data:
+                topic: "hasp/{{ node }}/command/jsonl"
+                payload: |
+                  {"page":2,"id":20,"bg_color1":"#7A7F87"}
+                  {"page":2,"id":20,"knob_opa":140}
+                  
+# ========== openHASP • TV (Seite 3) ==========
+
+# Initialwerte nach HA-Start / Plate-Wechsel auf die TV-Seite schieben (Slider)
+- id: openhasp_tv_ha_startup_update_objects_sony
+  alias: openHASP TV HA startup update objects (Sony)
+  mode: restart
+  trigger:
+    - platform: homeassistant
+      event: start
+    - platform: state
+      entity_id: group.hasp_sonos_devices
+      attribute: entity_id
+      for: {seconds: 5}
+  action:
+    - variables:
+        _vol: "{{ states('sensor.tv_volume') | int(0) }}"
+        vol_slider: "{{ ((_vol * 2) / (1 + (_vol / 100))) | int(0) }}"
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/p3b20.val
+        payload: "{{ vol_slider }}"
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/p3b20.value_str
+        payload: "{{ vol_slider }}"
+
+# Power-Button p3b30: explizit EIN/AUS (kein toggle), mit Fallback ohne Cast-Bluescreen
+- id: openhasp_tv_power_smart_sony
+  alias: openHASP TV power (smart on/off) Sony
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p3b30
+  condition:
+    - condition: template
+      value_template: "{{ trigger.payload_json is defined and trigger.payload_json.event == 'down' }}"
+  variables:
+    ent: media_player.sony_kd_65a85
+    st: "{{ states(ent) }}"
+  action:
+    - choose:
+        - conditions: "{{ st in ['off','standby','unknown','unavailable'] }}"
+          sequence:
+            - service: media_player.turn_on
+              data: { entity_id: "{{ ent }}" }
+        - conditions: "{{ st not in ['off','standby','unknown','unavailable'] }}"
+          sequence:
+            - service: media_player.turn_off
+              data: { entity_id: "{{ ent }}" }
+            - delay: "00:00:01"
+            - choose:
+                - conditions: "{{ states(ent) not in ['off','standby','unavailable'] }}"
+                  sequence:
+                    - service: media_player.media_stop
+                      data: { entity_id: "{{ ent }}" }
+
+# Power-Button-Optik p3b30 dem Gerätestatus anpassen
+- id: openhasp_tv_power_button_reflect_state
+  alias: openHASP TV power button reflects state
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: media_player.sony_kd_65a85
+    - platform: homeassistant
+      event: start
+  action:
+    - variables:
+        pressed: "{{ 1 if states('media_player.sony_kd_65a85') not in ['off','standby','unknown','unavailable'] else 0 }}"
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/p3b30.val
+        payload: "{{ pressed }}"
+
+# Slider p3b20 -> TV Lautstärke (inverse Sonos-Kurve)
+- id: openhasp_tv_volume_receive_from_plates_sony
+  alias: openHASP TV volume - receive from plates (Sony)
+  mode: restart
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p3b20
+  action:
+    - variables:
+        v: "{{ (trigger.payload_json.val | float(1) / 100) }}"
+        level: "{{ (v / (2 - v)) }}"
+    - service: media_player.volume_set
+      target: { entity_id: media_player.sony_kd_65a85 }
+      data: { volume_level: "{{ level }}" }
+
+# TV Lautstärke -> Slider zurück (nur bei Änderung senden)
+- id: openhasp_tv_volume_push_to_plates_sony
+  alias: openHASP TV volume - push to plates (Sony)
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: sensor.tv_volume
+  condition:
+    - condition: template
+      value_template: >
+        {{ (trigger.to_state.state | int(0)) != (trigger.from_state.state | int(0) if trigger.from_state else -1) }}
+  action:
+    - variables:
+        vol: "{{ ((trigger.to_state.state | int(0) * 2) / (1 + (trigger.to_state.state | int(0) / 100))) | int(0) }}"
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/jsonl
+        payload: >
+          {"page":3,"id":20,"val":{{ vol }}}
+          {"page":3,"id":20,"value_str":{{ vol }}}
+
+# Mute-Schalter p3b24 -> TV stumm/laut
+- id: openhasp_tv_mute_receive_sony
+  alias: openHASP TV mute - receive from plate (Sony)
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p3b24
+  condition:
+    - condition: template
+      value_template: "{{ trigger.payload_json is mapping and trigger.payload_json.val is defined }}"
+  action:
+    - service: media_player.volume_mute
+      target: { entity_id: media_player.sony_kd_65a85 }
+      data:
+        is_volume_muted: "{{ trigger.payload_json.val | int(0) == 1 }}"
+
+# TV Mute-Status -> p3b24 spiegeln
+- id: openhasp_tv_push_muted_sony
+  alias: openHASP TV push muted state (Sony)
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: binary_sensor.tv_muted
+    - platform: homeassistant
+      event: start
+  action:
+    - variables:
+        v: "{{ 1 if is_state('binary_sensor.tv_muted','on') else 0 }}"
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/p3b24.val
+        payload: "{{ v }}"
+
+# Slider-Feedback wie Sonos (Farbe/Knopf-OPA) + Active-Flag
+- id: hasp_slider_active_on_tv
+  alias: HASP slider active ON (TV p3b20)
+  mode: restart
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p3b20
+  condition:
+    - condition: template
+      value_template: >
+        {{ trigger.payload_json is defined and (trigger.payload_json.event | lower) in ['down','hold','long','changed'] }}
+  action:
+    - service: input_boolean.turn_on
+      target: { entity_id: input_boolean.hasp_slider_active }
+
+- id: hasp_slider_active_off_tv
+  alias: HASP slider active OFF (TV p3b20, debounce)
+  mode: restart
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p3b20
+  condition:
+    - condition: template
+      value_template: >
+        {{ trigger.payload_json is defined and (trigger.payload_json.event | lower) in ['up','release'] }}
+  action:
+    - delay: "00:00:00.30"
+    - service: input_boolean.turn_off
+      target: { entity_id: input_boolean.hasp_slider_active }
+
+- id: slider20_active_feedback_tv
+  alias: HASP slider 20 active feedback (TV)
+  mode: restart
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p3b20
+  action:
+    - variables:
+        node: "{{ trigger.topic.split('/')[1] }}"
+        ev: "{{ (trigger.payload_json.event if trigger.payload_json is defined else '')|lower }}"
+    - choose:
+        - conditions: "{{ ev in ['down','hold','long','changed'] }}"
+          sequence:
+            - service: mqtt.publish
+              data:
+                topic: "hasp/{{ node }}/command/jsonl"
+                payload: |
+                  {"page":3,"id":20,"bg_color1":"#2A82FF"}
+                  {"page":3,"id":20,"knob_opa":200}
+        - conditions: "{{ ev in ['up','release'] }}"
+          sequence:
+            - service: mqtt.publish
+              data:
+                topic: "hasp/{{ node }}/command/jsonl"
+                payload: |
+                  {"page":3,"id":20,"bg_color1":"#7A7F87"}
+                  {"page":3,"id":20,"knob_opa":140}
+
+# Mini-Button p3b25: Play/Pause auslösen + lokalen Icon-Status toggeln
+- id: openhasp_tv_playpause_small_sony_fixed
+  alias: openHASP TV play/pause (small button p3b25) FIXED
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p3b25
+  condition:
+    - condition: template
+      value_template: >
+        {{ trigger.payload_json is defined
+           and (trigger.payload_json.event | default('') | lower) in ['short','down'] }}
+  action:
+    - service: media_player.media_play_pause
+      target: { entity_id: media_player.sony_kd_65a85 }
+    - service: input_boolean.toggle
+      target: { entity_id: input_boolean.tv_play_icon_state }
+
+# Icon & gedrückt-Optik des Mini-Buttons p3b25 sofort zeichnen
+- id: openhasp_tv_play_icon_render_fixed
+  alias: openHASP TV play icon - render to p3b25 (FIXED)
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: input_boolean.tv_play_icon_state
+    - platform: homeassistant
+      event: start
+  action:
+    - variables:
+        playing: "{{ is_state('input_boolean.tv_play_icon_state','on') }}"
+        icon: "{{ '\\uE3E4' if playing else '\\uE40A' }}"  # Pause / Play
+        pressed: "{{ 1 if playing else 0 }}"
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/jsonl
+        payload: >
+          {"page":3,"id":25,"text":"{{ icon }}"}
+    - service: mqtt.publish
+      data:
+        topic: hasp/plates/command/p3b25.val
+        payload: "{{ pressed }}"
+
+# (Optional) Mit Media-Status synchronisieren – robust, ohne Timestamp-Fehler
+- id: openhasp_tv_play_icon_state_sync_from_media_safe
+  alias: openHASP TV play icon state - sync from media (SAFE)
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: media_player.sony_kd_65a85
+    - platform: state
+      entity_id: media_player.sony_kd_65a85
+      attribute: media_position_updated_at
+  action:
+    - variables:
+        s: "{{ states('media_player.sony_kd_65a85') | lower }}"
+        upd_ts: "{{ as_timestamp(state_attr('media_player.sony_kd_65a85','media_position_updated_at'), 0) }}"
+        recent: "{{ upd_ts > 0 and (now().timestamp() - upd_ts) < 5 }}"
+        is_playing: "{{ s == 'playing' or (s in ['on','idle'] and recent) }}"
+    - choose:
+        - conditions: "{{ is_playing }}"
+          sequence:
+            - service: input_boolean.turn_on
+              target: { entity_id: input_boolean.tv_play_icon_state }
+      default:
+        - service: input_boolean.turn_off
+          target: { entity_id: input_boolean.tv_play_icon_state }
+
+# (Optional) Großer Play/Pause Button p3b17, falls auf Seite 3 vorhanden
+- id: openhasp_tv_play_toggle_sony
+  alias: openHASP TV play toggle (Sony)
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p3b17
+  condition:
+    - condition: template
+      value_template: "{{ trigger.payload_json is defined and trigger.payload_json.event == 'down' }}"
+  action:
+    - service: media_player.media_play_pause
+      target: { entity_id: media_player.sony_kd_65a85 }
+
+# Next/Previous p3b18 / p3b16 (falls unterstützt)
+- id: openhasp_tv_next_previous_sony
+  alias: openHASP TV next/previous (Sony)
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: hasp/+/state/p3b18
+    - platform: mqtt
+      topic: hasp/+/state/p3b16
+  condition:
+    - condition: template
+      value_template: "{{ trigger.payload_json is defined and trigger.payload_json.event == 'down' }}"
+  action:
+    - service: >
+        {% if trigger.topic.split('/')[-1] == 'p3b18' %}
+          media_player.media_next_track
+        {% else %}
+          media_player.media_previous_track
+        {% endif %}
+      target:
+        entity_id: media_player.sony_kd_65a85
+        
