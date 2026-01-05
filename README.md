@@ -25,8 +25,6 @@ This repository contains a **sanitized** (no personal network data) example conf
    - Fill in WiFi + MQTT credentials and your node name
 3. Reboot the openHASP device.
 
-> **Security note:** the example enables Telnet in the device config. Consider disabling it in your own setup.
-
 ## What you must adapt (search & replace)
 ### 1) openHASP node name
 The examples use `smartcontrol` as the node name:
@@ -60,5 +58,17 @@ If you don’t have these, remove or adapt the related template sensors/automati
 - If dropdowns are empty: verify `sensor.sonos_favorites` exists and has the `items` attribute.
 - If images (map/album art) don’t show: verify `ha_base_url` is reachable from the openHASP device.
 
----
-If you want, I can also provide a small redaction script that scans your HA YAML and replaces IPs/SSIDs/usernames automatically (so you can export updates safely).
+## Screenshots
+
+Clean:
+- <img width="482" height="480" alt="Bildschirmfoto 2026-01-06 um 00 15 47" src="https://github.com/user-attachments/assets/f31222c6-b00f-4779-8859-4022b98a67f2" />
+
+When you long-press the top-left corner of the screen, the hidden buttons toggle: a long-press shows them, and another long-press hides them again. On the Sonos screen, a long-press in the center opens the selection dropdown; once you choose an item, the dropdown automatically closes.
+- <img width="478" height="483" alt="Bildschirmfoto 2026-01-06 um 00 16 11" src="https://github.com/user-attachments/assets/a514c71e-6506-4f3a-8dbd-19f5f9412df5" />
+- <img width="477" height="478" alt="Bildschirmfoto 2026-01-06 um 00 16 56" src="https://github.com/user-attachments/assets/0f6612c1-834a-417a-b860-0e1e6c4fcbd0" />
+
+Optional TV ingetragtion and Wlan reset site:
+- <img width="477" height="479" alt="Bildschirmfoto 2026-01-06 um 00 16 23" src="https://github.com/user-attachments/assets/16a75286-6c40-4bb7-8144-c24984544ffa" />
+- <img width="479" height="483" alt="Bildschirmfoto 2026-01-06 um 00 16 33" src="https://github.com/user-attachments/assets/ee35c01d-3df4-4408-a480-7aed65c9de6e" />
+
+
