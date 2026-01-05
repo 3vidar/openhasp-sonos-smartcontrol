@@ -75,7 +75,7 @@ When you long-press the top-left corner of the screen, the hidden buttons toggle
 - <img width="477" height="478" alt="Bildschirmfoto 2026-01-06 um 00 16 56" src="https://github.com/user-attachments/assets/0f6612c1-834a-417a-b860-0e1e6c4fcbd0" />
 
 Optional TV ingetragtion and Wlan reset site:
-- <img width="477" height="479" alt="Bildschirmfoto 2026-01-06 um 00 16 23" src="https://github.com/user-attachments/assets/16a75286-6c40-4bb7-8144-c24984544ffa" />
+- <img width="479" height="483" alt="CTV" src="https://github.com/user-attachments/assets/16d06c98-d0d5-4af6-ab2f-597a87040ef7" />
 - <img width="479" height="483" alt="Bildschirmfoto 2026-01-06 um 00 16 33" src="https://github.com/user-attachments/assets/ee35c01d-3df4-4408-a480-7aed65c9de6e" />
 
 
